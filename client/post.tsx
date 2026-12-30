@@ -55,7 +55,7 @@ const RichText = memo(function RichText({ text }: { text: string }) {
   );
 });
 
-function Body({ message }: { message: RoomMessage }) {
+function Body({ message, beforeResize }: { message: RoomMessage; beforeResize(): void }) {
   const ui = useSurface();
   const [expanded, setExpanded] = useState(false);
   const { text } = message;
@@ -70,7 +70,10 @@ function Body({ message }: { message: RoomMessage }) {
           tone="quiet"
           text
           label={expanded ? "收起正文" : `展开全文（${text.length} 字符）`}
-          onPress={() => setExpanded(!expanded)}
+          onPress={() => {
+            beforeResize();
+            setExpanded(!expanded);
+          }}
           style={{ alignSelf: "flex-start", paddingHorizontal: 0 }}
         />
       )}
@@ -90,6 +93,7 @@ type Props = {
   collapsed: boolean;
   highlighted: boolean;
   onToggle(): void;
+  beforeResize(): void;
   onJump(seq: number): void;
   onReply(): void;
   onMore(): void;
@@ -103,6 +107,7 @@ export function Post({
   collapsed,
   highlighted,
   onToggle,
+  beforeResize,
   onJump,
   onReply,
   onMore,
@@ -246,7 +251,7 @@ export function Post({
             )}
           </Pressable>
         )}
-        <Body message={message} />
+        <Body message={message} beforeResize={beforeResize} />
         {replies > 0 && (
           <Action
             label={`${collapsed ? "展开" : "收起"} ${replies} 条回复`}

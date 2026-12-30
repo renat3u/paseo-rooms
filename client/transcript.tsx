@@ -29,11 +29,13 @@ export function Transcript({
   const [day, setDay] = useState<string>();
   const [pickingDate, pickDate] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<number>());
-  const [highlight, setHighlight] = useState<number>();
+  const [highlight, setHighlight] = useState<{ seq: number }>();
   const [unread, setUnread] = useState<number>();
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const positions = useRef(new Map<number, number>());
   const following = useRef(true);
+  const offset = useRef(0);
+  const visited = useRef<Destination | undefined>(undefined);
   const pending = useRef<number | undefined>(undefined);
   const last = room.messages.at(-1);
   const latest = useRef(last?.seq);
@@ -43,21 +45,37 @@ export function Transcript({
     const y = positions.current.get(seq);
     if (y !== undefined) scroller.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
   }, []);
-  const reveal = useCallback((seq: number) => {
-    pending.current = seq;
-    following.current = false;
-    setUnread(undefined);
-    setDay(undefined);
-    setCollapsed(new Set());
-    setHighlight(seq);
-  }, []);
+  const reveal = useCallback(
+    (seq: number) => {
+      pending.current = seq;
+      following.current = false;
+      setUnread(undefined);
+      // A jump should not reset unrelated folds or discard a matching date.
+      const visibleRoot = roots.get(seq);
+      if (visibleRoot === undefined) setDay(undefined);
+      const root = visibleRoot ?? arrange(room.messages, order).roots.get(seq);
+      if (root !== undefined && root !== seq) {
+        setCollapsed((previous) => {
+          if (!previous.has(root)) return previous;
+          const next = new Set(previous);
+          next.delete(root);
+          return next;
+        });
+      }
+      setHighlight({ seq });
+    },
+    [roots, room.messages, order],
+  );
   useEffect(() => {
-    if (destination?.roomId === room.id) reveal(destination.seq);
+    if (destination?.roomId === room.id && destination !== visited.current) {
+      visited.current = destination;
+      reveal(destination.seq);
+    }
   }, [destination, room.id, reveal]);
   useEffect(() => {
     if (highlight === undefined) return;
     // Layout events also handle a parent that was hidden by a date or fold.
-    scrollTo(highlight);
+    scrollTo(highlight.seq);
     const timer = setTimeout(() => {
       pending.current = undefined;
       setHighlight(undefined);
@@ -99,6 +117,16 @@ export function Transcript({
       return next;
     });
   };
+  const followEnd = () => {
+    if (following.current && pending.current === undefined) scroller.current?.scrollToEnd({ animated: false });
+  };
+  const beforeResize = (seq: number) => {
+    // Expanding a long response changes the scroll range, not the latest post.
+    following.current = false;
+    pending.current = undefined;
+    const start = positions.current.get(seq);
+    if (start !== undefined && start < offset.current) scrollTo(seq);
+  };
   const selectedDay = day ?? (days.length === 1 ? days[0] : undefined);
   const tab = (mode: Order, title: string, icon: string) => (
     <Action
@@ -135,12 +163,11 @@ export function Transcript({
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={80}
         onScroll={({ nativeEvent: e }) => {
+          offset.current = e.contentOffset.y;
           following.current = e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 44;
         }}
-        onContentSizeChange={() => {
-          if (following.current && pending.current === undefined)
-            scroller.current?.scrollToEnd({ animated: false });
-        }}
+        onLayout={followEnd}
+        onContentSizeChange={followEnd}
       >
         {rows.length === 0 && (
           <Text style={{ marginVertical: 20, color: ui.muted }}>
@@ -160,8 +187,9 @@ export function Transcript({
               item={item}
               room={room}
               collapsed={collapsed.has(root)}
-              highlighted={highlight === message.seq}
+              highlighted={highlight?.seq === message.seq}
               onToggle={() => fold(root)}
+              beforeResize={() => beforeResize(message.seq)}
               onJump={reveal}
               onReply={() => reply(message)}
               onMore={() => more(message)}
