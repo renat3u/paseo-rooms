@@ -45,7 +45,7 @@ test("an agent's post wakes only the members it mentions", async () => {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, "b2");
   // The woken member also receives the earlier message it was not woken for.
-  assert.match(sent[0].text, /@implementer: no mention\n@implementer: @reviewer look/);
+  assert.match(sent[0].text, /\[#1\] @implementer: no mention\n\[#2\] @implementer: @reviewer look/);
   // Nothing new for that member afterwards; the other one still has both.
   assert.equal(rooms.unread(room, room.members[1]), null);
   assert.match(rooms.unread(room, room.members[2]) ?? "", /no mention/);

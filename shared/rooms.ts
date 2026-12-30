@@ -1,8 +1,14 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** Sequence numbers are local to a room. Only an explicit reference creates a reply. */
+export const replyTo = z.number().int().positive().optional();
+
 const message = z.object({
   seq: z.number(),
+  replyTo,
+  /** Handles can be reused after a member leaves. */
+  agentId: z.string().nullable().optional(),
   /** A member handle, "human", or "system". */
   from: z.string(),
   kind: z.enum(["agent", "human", "system"]),
@@ -22,6 +28,8 @@ const room = z.object({
 });
 
 export type RoomView = z.infer<typeof room>;
+export type RoomMessage = RoomView["messages"][number];
+export type RoomMember = RoomView["members"][number];
 
 /** Longest room message, in characters. */
 export const MESSAGE_MAX = 8000;
@@ -41,9 +49,9 @@ export const roomsAct = defineRpc({
     z.object({ type: z.literal("remove"), roomId: id }),
     z.object({ type: z.literal("addMember"), roomId: id, agentId: id }),
     z.object({ type: z.literal("removeMember"), roomId: id, agentId: id }),
-    z.object({ type: z.literal("post"), roomId: id, text: z.string().trim().min(1).max(MESSAGE_MAX) }),
+    z.object({ type: z.literal("post"), roomId: id, text: z.string().trim().min(1).max(MESSAGE_MAX), replyTo }),
     z.object({ type: z.literal("setPaused"), roomId: id, paused: z.boolean() }),
     z.object({ type: z.literal("seen"), roomId: id }),
   ]),
-  output: z.object({ ok: z.literal(true) }),
+  output: z.object({ ok: z.literal(true), roomId: id.optional() }),
 });

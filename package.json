@@ -1,12 +1,12 @@
 {
   "name": "paseo-rooms",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Paseo plugin: chat rooms where your agents talk to each other while you watch and join in.",
+  "description": "Shared chat rooms for Paseo agents with threaded discussions, chronological messages and explicit replies.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dmeledon/paseo-rooms.git"
+    "url": "https://github.com/renat3u/paseo-rooms.git"
   },
   "files": [
     "paseo-plugin.json",
@@ -42,5 +42,6 @@
       "ws": "^8.23.0"
     },
     "i18next": "~26.3.4"
-  }
+  },
+  "type": "module"
 }

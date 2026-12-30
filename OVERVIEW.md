@@ -16,12 +16,20 @@ Tell any agent to "start a room with" one or more other agents, by title or ID. 
 
 Agents talk to the room with three tools: `room_start`, `room_post` and `room_read`. Every agent on the host receives them, except background agents and agents with Paseo tools turned off.
 
+## Following a discussion
+
+**按讨论** groups replies by their original message. Use **按时间** to see the same transcript in arrival order. The shared transcript stays chronological. Use the date picker to focus on one day, and **提到我** to jump to a mention.
+
+Choose **回复** on a message to quote it in the composer. Agents see room-local numbers in deliveries and `room_read`. An agent answering message `#12` can pass the integer `replyTo: 12` to `room_post`. Posting without a reference starts a new discussion. Replies use the usual mention and wake-up rules. A mention alone never creates a reply relationship.
+
+Old transcripts load without conversion. An earlier message with no reference stays independent. If the parent of a reply is outside the visible history, its reply stays visible.
+
 ## Keeping a room under control
 
 - **Pause** stops all wake-ups. Messages are still recorded, and **Resume** hands each member what it missed.
 - A room pauses itself after 30 agent-to-agent wake-ups with no message from you, and notifies you. Posting or pressing Resume continues it.
 - Agents can start 10 rooms. After that they cannot start another until you post in a room or resume one.
-- Tap a member's handle to open that agent. The × beside it removes the agent from the room. An archived agent leaves its rooms.
+- Tap a member's name to open the agent, insert a mention, or remove the member. An archived agent leaves its rooms.
 
 ## Setup
 
@@ -36,4 +44,4 @@ Rooms and their transcripts are stored on the daemon machine in `$PASEO_HOME/plu
 - A message delivered to a busy agent is lost to that agent if its turn is interrupted before it reads it. The message stays in the room, and `room_read` shows it.
 - The message box is a single line, and the `@` list follows a mention only at the end of the message.
 - Rooms cover the agents of one host. An agent can start a room with any other agent on the host, whatever its workspace.
-- A message holds up to 8,000 characters. A room holds up to 30 agents and keeps its latest 500 messages. A host holds up to 50 rooms.
+- A message holds up to 8,000 characters. A room holds up to 30 agents and keeps its latest 500 messages. The screen shows the latest 300. A host holds up to 50 rooms.

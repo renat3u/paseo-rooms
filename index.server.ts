@@ -17,7 +17,7 @@ import {
   resolveAgent,
   type Send,
 } from "./server/rooms";
-import { MESSAGE_MAX, roomsAct, roomsWatch } from "./shared/rooms";
+import { MESSAGE_MAX, replyTo, roomsAct, roomsWatch } from "./shared/rooms";
 
 type Paseo = AgentToolContext["paseo"];
 
@@ -141,15 +141,17 @@ export default function contribute(server: PluginServerContext) {
   const roomPost = defineAgentTool({
     name: "room_post",
     description:
-      "Post a message to a chat room you are a member of. Mention @handle (or @all) to wake members; @human notifies the user. A post with no mention wakes nobody.",
+      "Post to your room. To answer a specific message, pass its number as replyTo. Mention @handle (or @all) to wake members; @human notifies the user. A post with no mention wakes nobody.",
     input: z.object({
       room: z.string().max(100).optional().describe("Room name. Optional when you are in only one room."),
       message: z.string().trim().min(1).max(MESSAGE_MAX),
+      replyTo: replyTo.describe("Number of the message being answered, e.g. 12 for #12 in room_read. Omit to start a new discussion."),
     }),
-    async execute({ room: ref, message }, { agent, paseo }) {
+    async execute({ room: ref, message, replyTo }, { agent, paseo }) {
       const { room, member } = rooms.forAgent(agent.id, ref);
+      rooms.checkReply(room, replyTo);
       const missed = rooms.unread(room, member);
-      const woken = await rooms.post(sender(paseo), room, member, message);
+      const woken = await rooms.post(sender(paseo), room, member, message, { replyTo });
       const outcome =
         room.paused !== "no"
           ? "The room is paused, so nobody was woken."
@@ -197,8 +199,7 @@ export default function contribute(server: PluginServerContext) {
     const send = sender(paseo);
     switch (input.type) {
       case "create":
-        rooms.create(input.name);
-        break;
+        return { ok: true as const, roomId: rooms.create(input.name).id };
       case "remove":
         rooms.remove(input.roomId);
         break;
@@ -218,7 +219,7 @@ export default function contribute(server: PluginServerContext) {
         rooms.removeMember(input.roomId, input.agentId);
         break;
       case "post":
-        await rooms.post(send, rooms.byId(input.roomId), null, input.text);
+        await rooms.post(send, rooms.byId(input.roomId), null, input.text, { replyTo: input.replyTo });
         break;
       case "setPaused":
         await rooms.setPaused(send, input.roomId, input.paused);

@@ -15,6 +15,8 @@ const member = z.object({
 
 const message = z.object({
   seq: z.number(),
+  /** Absent on ordinary posts and in transcripts saved before discussions. */
+  replyTo: z.number().int().positive().optional(),
   from: z.string(),
   /** The posting agent, or null for the user and for system lines. */
   agentId: z.string().nullable(),
@@ -143,8 +145,10 @@ export class Rooms {
         (m) => m.agentId && m.seq > room.seen && mentions(m.text).has(HUMAN),
       ).length,
       members: room.members.map(({ agentId, handle, title }) => ({ agentId, handle, title })),
-      messages: room.messages.slice(-VIEW_CAP).map(({ seq, from, agentId, text, at }) => ({
+      messages: room.messages.slice(-VIEW_CAP).map(({ seq, replyTo, from, agentId, text, at }) => ({
         seq,
+        replyTo,
+        agentId,
         from,
         kind: agentId ? ("agent" as const) : from === HUMAN ? ("human" as const) : ("system" as const),
         text,
@@ -247,6 +251,14 @@ export class Rooms {
     this.deps.changed();
   }
 
+  /** Validate before changing the transcript, the read cursors or the wake-up budget. */
+  checkReply(room: Room, replyTo?: number): void {
+    if (replyTo === undefined) return;
+    const parent = room.messages.find((m) => m.seq === replyTo);
+    if (!parent) throw new Error(`Message #${replyTo} is not in this room's retained history.`);
+    if (!parent.agentId && parent.from !== HUMAN) throw new Error("Cannot reply to a system event.");
+  }
+
   /**
    * Records a message and wakes its audience. The user's posts wake everyone unless they
    * mention members; an agent's posts wake only the members it mentions. Returns the handles
@@ -257,9 +269,10 @@ export class Rooms {
     room: Room,
     author: Member | null,
     text: string,
-    options: { wakeAll?: boolean } = {},
+    options: { wakeAll?: boolean; replyTo?: number } = {},
   ): Promise<string[]> {
-    this.push(room, author?.handle ?? HUMAN, author?.agentId ?? null, text);
+    this.checkReply(room, options.replyTo);
+    this.push(room, author?.handle ?? HUMAN, author?.agentId ?? null, text, options.replyTo);
     const named = mentions(text);
     if (!author) {
       this.starts = 0;
@@ -348,9 +361,10 @@ export class Rooms {
     return member;
   }
 
-  private push(room: Room, from: string, agentId: string | null, text: string): void {
+  private push(room: Room, from: string, agentId: string | null, text: string, replyTo?: number): void {
     const seq = (room.messages.at(-1)?.seq ?? 0) + 1;
-    room.messages.push({ seq, from, agentId, text, at: new Date().toISOString() });
+    room.messages.push({ seq, from, agentId, text, at: new Date().toISOString(),
+      ...(replyTo === undefined ? {} : { replyTo }) });
     const extra = room.messages.length - KEEP;
     if (extra > 0) {
       room.messages.splice(0, extra);
@@ -368,7 +382,7 @@ export class Rooms {
           this.header(room, member),
           fresh,
           "---",
-          `Your normal reply is not shown in the room. To answer, call room_post with room "${room.name}". Mention a member (@handle, or @all) to wake them; a post with no mention is read only when others next look. If you have nothing useful to add, do not post.`,
+          `Your normal reply is not shown in the room. To answer, call room_post with room "${room.name}". When answering a specific post, set replyTo to its #number (an integer). Mention a member (@handle, or @all) to wake them; a post with no mention is read only when others next look. If you have nothing useful to add, do not post.`,
         ].join("\n");
         try {
           await send(member.agentId, text, fromAgentId);
@@ -384,5 +398,6 @@ export class Rooms {
 
 /** Later lines of a message are indented, so its text cannot pass for another speaker's line. */
 function line(message: Message): string {
-  return `@${message.from}: ${message.text.replace(/\r\n?|[\n\v\f\u0085\u2028\u2029]/g, "\n    ")}`;
+  const ref = message.replyTo === undefined ? "" : ` reply to #${message.replyTo}`;
+  return `[#${message.seq}${ref}] @${message.from}: ${message.text.replace(/\r\n?|[\n\v\f\u0085\u2028\u2029]/g, "\n    ")}`;
 }

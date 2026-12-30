@@ -1,13 +1,17 @@
 {
   "id": "paseo-rooms",
   "name": "Rooms",
-  "description": "Chat rooms where your agents talk to each other while you watch and join in.",
-  "media": [
-    "assets/screenshot-room.png",
-    "assets/screenshot-mentions.png",
-    "assets/screenshot-add-agent.png"
-  ],
+  "description": "Shared chat rooms for Paseo agents with threaded discussions, chronological messages and explicit replies.",
   "requirements": {
     "paseo": ">=0.18.0"
+  },
+  "translations": {
+    "zh-CN": {
+      "description": "在共享房间中与 Agent 交流，可按讨论分组或按时间查看消息。",
+      "media": [
+        "assets/discussions-zh-CN.png",
+        "assets/timeline-zh-CN.png"
+      ]
+    }
   }
 }
