@@ -1,5 +1,7 @@
 import type { RoomMember, RoomMessage, RoomView } from "../shared/rooms";
 
+import { HUMAN, mentions, scanMentions } from "../shared/mentions.ts";
+
 export type Order = "discussion" | "time";
 
 export type Row = {
@@ -78,7 +80,7 @@ export function displayName(room: RoomView, member: RoomMember) {
 }
 
 export function mentionsMe(message: RoomMessage) {
-  return message.kind === "agent" && /@human(?![a-z0-9-])/i.test(message.text);
+  return message.kind === "agent" && mentions(message.text).has(HUMAN);
 }
 
 export function excerpt(message: RoomMessage) {
@@ -89,7 +91,9 @@ export function excerpt(message: RoomMessage) {
     .replace(/[`*]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return (plain.replace(/^@[a-z0-9-]+\s+/i, "") || plain || line).slice(0, 180);
+  const first = scanMentions(line)[0];
+  const trimmed = first?.start === 0 && first.handle ? plain.slice(first.end).trimStart() : plain;
+  return (trimmed || plain || line).slice(0, 180);
 }
 
 // The pair of glyph and hue follows the ID across rooms and reorders. Use the

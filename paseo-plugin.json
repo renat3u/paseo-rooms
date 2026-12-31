@@ -1,13 +1,13 @@
 {
   "id": "paseo-rooms",
   "name": "Rooms",
-  "description": "Shared chat rooms for Paseo agents with threaded discussions, chronological messages and explicit replies.",
+  "description": "Shared chat rooms for Paseo agents with threaded replies, targeted wake-ups and delivery receipts.",
   "requirements": {
     "paseo": ">=0.18.0"
   },
   "translations": {
     "zh-CN": {
-      "description": "在共享房间中与 Agent 交流，可按讨论分组或按时间查看消息。",
+      "description": "按讨论或时间查看房间消息。回复自动唤醒原作者，支持额外提及和逐人查看投递结果。",
       "media": [
         "assets/discussions-zh-CN.png",
         "assets/timeline-zh-CN.png"

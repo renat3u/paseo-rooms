@@ -13,9 +13,9 @@ import {
 import { parseState, Rooms } from "../server/rooms.ts";
 import { roomsAct, roomsWatch, type RoomMessage } from "../shared/rooms.ts";
 
-function setup() {
+async function setup() {
   const rooms = new Rooms([], { changed() {}, notify() {} });
-  const room = rooms.create("design", [
+  const room = await rooms.create("design", [
     { id: "a", title: "Reviewer" },
     { id: "b", title: "Reviewer" },
   ]);
@@ -28,16 +28,16 @@ function setup() {
 }
 
 test("explicit replies round trip through saved state, RPC, subscriptions and agent transcripts", async () => {
-  const { rooms, room, agent, send, sent } = setup();
-  await rooms.post(send, room, agent, "What status?");
+  const { rooms, room, agent, send, sent } = await setup();
+  await rooms.post(send, room.id, agent.agentId, "What status?");
   const command = roomsAct.input.parse({ type: "post", text: "400", roomId: room.id, replyTo: 1 });
   assert.equal(command.type, "post");
-  await rooms.post(send, room, null, command.text, { replyTo: command.replyTo });
-  assert.equal(sent.length, 2, "a human reply without mentions still wakes the room");
+  await rooms.post(send, room.id, null, command.text, { replyTo: command.replyTo });
+  assert.equal(sent.length, 1, "a direct reply wakes the original agent only");
   assert.match(sent[0], /\[#2 reply to #1\] @human: 400/);
-  assert.deepEqual(await rooms.post(send, room, agent, "fixed", { replyTo: 2 }), []);
-  assert.equal(sent.length, 2, "an agent reply alone does not wake others");
-  assert.match(rooms.read(room, agent), /\[#3 reply to #2\] @reviewer: fixed/);
+  assert.deepEqual((await rooms.post(send, room.id, agent.agentId, "fixed", { replyTo: 2 })).receipt.delivery, []);
+  assert.equal(sent.length, 1, "a reply to a human does not wake unrelated agents");
+  assert.match(rooms.read(rooms.byId(room.id), agent), /\[#3 reply to #2\] @reviewer: fixed/);
   const saved = parseState(JSON.stringify({ rooms: rooms.rooms }));
   assert.deepEqual(saved, rooms.rooms);
   const data = roomsWatch.event.parse({ rooms: rooms.view() });
@@ -56,12 +56,12 @@ test("explicit replies round trip through saved state, RPC, subscriptions and ag
 });
 
 test("invalid and system targets leave state and wake-ups untouched", async () => {
-  const { rooms, room, send, sent } = setup();
-  rooms.removeMember(room.id, "b");
-  const before = JSON.stringify(room);
-  await assert.rejects(rooms.post(send, room, null, "x", { replyTo: 1 }), /system/);
-  await assert.rejects(rooms.post(send, room, null, "x", { replyTo: 2 }), /retained history/);
-  assert.equal(JSON.stringify(room), before);
+  const { rooms, room, send, sent } = await setup();
+  await rooms.removeMember(room.id, "b");
+  const before = JSON.stringify(rooms.byId(room.id));
+  await assert.rejects(rooms.post(send, room.id, null, "x", { replyTo: 1 }), /system/);
+  await assert.rejects(rooms.post(send, room.id, null, "x", { replyTo: 2 }), /retained history/);
+  assert.equal(JSON.stringify(rooms.byId(room.id)), before);
   assert.deepEqual(sent, []);
 });
 
@@ -136,8 +136,8 @@ test("a reply quotes the first readable line without repeating rich formatting",
 });
 
 test("identity and authorship survive duplicate titles, removal and handle reuse", async () => {
-  const { rooms, room, agent, send } = setup();
-  await rooms.post(send, room, agent, "@human check");
+  const { rooms, room, agent, send } = await setup();
+  await rooms.post(send, room.id, agent.agentId, "@human check");
   const old = rooms.view()[0];
   const original = old.messages[0];
   assert.equal(author(old, original), "Reviewer · @reviewer");
@@ -146,7 +146,7 @@ test("identity and authorship survive duplicate titles, removal and handle reuse
   assert.equal(mentionOptions(old, "reviewer").at(-1)?.handle, "reviewer");
   assert.equal(mentionOptions(old, "").at(-1)?.handle, "all");
   const key = badgeKey(old.members[1].agentId);
-  rooms.removeMember(room.id, "a");
+  await rooms.removeMember(room.id, "a");
   await rooms.addMember(send, room.id, { id: "c", title: "Reviewer" });
   const current = rooms.view()[0];
   assert.equal(current.members[1].handle, "reviewer");
@@ -154,8 +154,8 @@ test("identity and authorship survive duplicate titles, removal and handle reuse
   assert.equal(badgeKey(current.members[0].agentId), key);
 });
 
-test("a full room has distinct badges, including members with colliding ID hashes", () => {
-  const { rooms, room } = setup();
+test("a full room has distinct badges, including members with colliding ID hashes", async () => {
+  const { rooms, room } = await setup();
   const ids: string[] = [];
   for (let n = 0; ids.length < 30 && n < 100000; n++) {
     if (badgeKey(String(n)) === 7) ids.push(String(n));

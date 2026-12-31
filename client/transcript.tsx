@@ -1,10 +1,11 @@
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { AppState, Text, View } from "react-native";
 import type { RoomMember, RoomMessage, RoomView } from "../shared/rooms";
 import { arrange, dayKey, dayLabel, type Order } from "./discussions";
 import { Post } from "./post";
-import { Action, flex, row, Sheet, useSurface } from "./ui";
+import { longPost, type Position, visibleMentions } from "./visibility";
+import { type Act, Action, flex, row, Sheet, useSurface } from "./ui";
 
 export type Destination = { roomId: string; seq: number };
 
@@ -13,6 +14,8 @@ export function Transcript({
   order,
   changeOrder,
   destination,
+  act,
+  active,
   reply,
   more,
   select,
@@ -21,6 +24,8 @@ export function Transcript({
   order: Order;
   changeOrder(mode: Order): void;
   destination?: Destination;
+  act: Act;
+  active: boolean;
   reply(message: RoomMessage): void;
   more(message: RoomMessage): void;
   select(member: RoomMember): void;
@@ -32,21 +37,75 @@ export function Transcript({
   const [highlight, setHighlight] = useState<{ seq: number }>();
   const [unread, setUnread] = useState<number>();
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
-  const positions = useRef(new Map<number, number>());
+  const positions = useRef(new Map<number, Position>());
+  const viewport = useRef<Position>({ y: 0, height: 0 });
+  const progress = useRef(new Map<number, Position>());
+  const [expanded, setExpanded] = useState(new Set<number>());
+  const [foreground, setForeground] = useState(
+    () => !AppState?.currentState || AppState.currentState === "active",
+  );
+  const inFlight = useRef(new Set<number>());
+  const checkVisibility = useRef<() => void>(() => {});
   const following = useRef(true);
-  const offset = useRef(0);
   const visited = useRef<Destination | undefined>(undefined);
   const pending = useRef<number | undefined>(undefined);
   const last = room.messages.at(-1);
   const latest = useRef(last?.seq);
   const { rows, roots, days } = useMemo(() => arrange(room.messages, order, day), [room.messages, order, day]);
 
+  const visible = useMemo(
+    () => rows.filter(({ message, root }) => message.seq === root || !collapsed.has(root)),
+    [rows, collapsed],
+  );
+
+  useEffect(() => {
+    const subscription = AppState?.addEventListener?.("change", (s) => setForeground(s === "active"));
+    return () => subscription?.remove();
+  }, []);
+
+  useEffect(() => {
+    const rendered = new Set(visible.map((r) => r.message.seq));
+    for (const seq of positions.current.keys()) {
+      if (!rendered.has(seq)) positions.current.delete(seq);
+    }
+    const mentions = visible.map((r) => r.message).filter((m) => m.unreadMention);
+    for (const seq of progress.current.keys()) {
+      if (!mentions.some((m) => m.seq === seq)) progress.current.delete(seq);
+    }
+    if (!active || !foreground || pickingDate || !mentions.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Wait for the scroll position to settle. A later subscription event,
+    // filter, fold, modal, or room switch cancels the previous observation.
+    const observe = () =>
+      visibleMentions(mentions, positions.current, viewport.current, expanded, progress.current);
+    checkVisibility.current = () => {
+      clearTimeout(timer);
+      if (!observe().length) return;
+      timer = setTimeout(() => {
+        const seqs = observe().filter((s) => !inFlight.current.has(s));
+        if (!seqs.length) return;
+        for (const s of seqs) inFlight.current.add(s);
+        void act({ type: "seen", roomId: room.id, seqs }).finally(() => {
+          for (const s of seqs) inFlight.current.delete(s);
+        });
+      }, 400);
+    };
+    checkVisibility.current();
+    return () => {
+      clearTimeout(timer);
+      checkVisibility.current = () => {};
+    };
+  }, [active, foreground, pickingDate, visible, expanded, room.id, act]);
+
   const scrollTo = useCallback((seq: number) => {
-    const y = positions.current.get(seq);
+    const y = positions.current.get(seq)?.y;
     if (y !== undefined) scroller.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
   }, []);
   const reveal = useCallback(
     (seq: number) => {
+      const message = room.messages.find((m) => m.seq === seq);
+      if (!message) return;
+      if (longPost(message.text)) setExpanded((prev) => new Set(prev).add(seq));
       pending.current = seq;
       following.current = false;
       setUnread(undefined);
@@ -120,12 +179,18 @@ export function Transcript({
   const followEnd = () => {
     if (following.current && pending.current === undefined) scroller.current?.scrollToEnd({ animated: false });
   };
-  const beforeResize = (seq: number) => {
+  const toggleBody = (seq: number) => {
     // Expanding a long response changes the scroll range, not the latest post.
     following.current = false;
     pending.current = undefined;
-    const start = positions.current.get(seq);
-    if (start !== undefined && start < offset.current) scrollTo(seq);
+    const start = positions.current.get(seq)?.y;
+    if (start !== undefined && start < viewport.current.y) scrollTo(seq);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(seq)) next.delete(seq);
+      else next.add(seq);
+      return next;
+    });
   };
   const selectedDay = day ?? (days.length === 1 ? days[0] : undefined);
   const tab = (mode: Order, title: string, icon: string) => (
@@ -163,11 +228,19 @@ export function Transcript({
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={80}
         onScroll={({ nativeEvent: e }) => {
-          offset.current = e.contentOffset.y;
+          viewport.current = { y: e.contentOffset.y, height: e.layoutMeasurement.height };
+          checkVisibility.current();
           following.current = e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 44;
         }}
-        onLayout={followEnd}
-        onContentSizeChange={followEnd}
+        onLayout={({ nativeEvent: { layout } }) => {
+          viewport.current.height = layout.height;
+          followEnd();
+          checkVisibility.current();
+        }}
+        onContentSizeChange={() => {
+          followEnd();
+          checkVisibility.current();
+        }}
       >
         {rows.length === 0 && (
           <Text style={{ marginVertical: 20, color: ui.muted }}>
@@ -178,9 +251,8 @@ export function Transcript({
                 : "先添加 Agent，再发消息开始讨论。"}
           </Text>
         )}
-        {rows.map((item) => {
+        {visible.map((item) => {
           const { message, root } = item;
-          if (message.seq !== root && collapsed.has(root)) return null;
           return (
             <Post
               key={message.seq}
@@ -189,13 +261,16 @@ export function Transcript({
               collapsed={collapsed.has(root)}
               highlighted={highlight?.seq === message.seq}
               onToggle={() => fold(root)}
-              beforeResize={() => beforeResize(message.seq)}
+              expanded={expanded.has(message.seq)}
+              onExpand={() => toggleBody(message.seq)}
+              retry={() => void act({ type: "retry", roomId: room.id, seq: message.seq })}
               onJump={reveal}
               onReply={() => reply(message)}
               onMore={() => more(message)}
               onMember={select}
-              onPosition={(y) => {
-                positions.current.set(message.seq, y);
+              onPosition={(y, height) => {
+                positions.current.set(message.seq, { y, height });
+                checkVisibility.current();
                 if (pending.current === message.seq) scrollTo(message.seq);
               }}
             />

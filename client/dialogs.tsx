@@ -1,7 +1,8 @@
+import { useRpc } from "@getpaseo/plugin/client";
 import { copyText, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { type RefObject, useState } from "react";
 import { Text, View } from "react-native";
-import type { RoomMember, RoomMessage, RoomView } from "../shared/rooms";
+import { type Receipt, type RoomMember, type RoomMessage, type RoomView, roomsAct } from "../shared/rooms";
 import type { ComposeActions } from "./composer";
 import { author, excerpt, mentionsMe, sender } from "./discussions";
 import { AgentPicker, Members } from "./members";
@@ -63,6 +64,7 @@ function Mentions({ rooms, open }: { rooms: RoomView[]; open(id: string, seq: nu
           <Badge id={message.agentId ?? message.from} size={24} />
           <View style={flex}>
             <Text style={{ color: ui.ink, fontWeight: "600" }} numberOfLines={1}>
+              {message.unreadMention ? "● " : ""}
               {r.name} · {author(r, message)}
             </Text>
             <Text style={{ color: ui.muted, fontSize: ui.small }} numberOfLines={2}>
@@ -72,6 +74,62 @@ function Mentions({ rooms, open }: { rooms: RoomView[]; open(id: string, seq: nu
         </Action>
       ))}
     </ScrollView>
+  );
+}
+
+function DeliveryDetails({ roomId, seq, fail }: { roomId: string; seq: number; fail(reason: string): void }) {
+  const ui = useSurface();
+  const call = useRpc(roomsAct);
+  const [receipt, setReceipt] = useState<Receipt>();
+  const [loading, setLoading] = useState(false);
+  const check = async () => {
+    setLoading(true);
+    try {
+      const result = await call({ type: "receipt", roomId, seq });
+      setReceipt(result.receipt);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <>
+      <Action
+        label={receipt ? "刷新投递详情" : "投递详情"}
+        icon="Info"
+        text
+        disabled={loading}
+        onPress={() => void check()}
+      />
+      {receipt && (
+        <ScrollView style={{ maxHeight: 180 }}>
+          {receipt.delivery.map(({ handle, status, reason }) => {
+            const detail =
+              status === "accepted"
+                ? "Paseo 已接收"
+                : status === "pending"
+                  ? "尚未确认"
+                  : status === "failed"
+                    ? `投递失败 · ${reason ?? "原因未知"}`
+                    : reason === "left"
+                      ? "已离开"
+                      : reason === "budget"
+                        ? "已暂停，唤醒额度不足"
+                        : "已暂停";
+            return (
+              <Text
+                key={handle}
+                selectable
+                style={{ fontSize: ui.small, color: status === "failed" ? ui.danger : ui.muted, marginBottom: 5 }}
+              >
+                @{handle} · {detail}
+              </Text>
+            );
+          })}
+        </ScrollView>
+      )}
+    </>
   );
 }
 
@@ -256,6 +314,7 @@ export function Dialogs({
         }}
       />
       {typeof copyText === "function" && <Action icon="Copy" text label="复制消息" onPress={copy} />}
+      {m.hasDelivery && <DeliveryDetails roomId={room.id} seq={m.seq} fail={fail} />}
       {who && <Action icon="UserRound" text label="成员详情" onPress={() => change({ member: who })} />}
     </Sheet>
   );

@@ -2,7 +2,7 @@ import { type PluginScreenProps, useRpc, useSubscription } from "@getpaseo/plugi
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { type RoomView, roomsAct, roomsWatch } from "../shared/rooms";
+import { type RoomView, roomsAct, roomsWatch, SAVE_ERROR } from "../shared/rooms";
 import { type ComposeActions, Composer } from "./composer";
 import { type Dialog, Dialogs } from "./dialogs";
 import { assignBadges, type Order } from "./discussions";
@@ -74,7 +74,7 @@ function Header({
         <View style={{ paddingVertical: 9, paddingHorizontal: ui.pad, backgroundColor: ui.panel }}>
           <Text style={{ color: ui.muted, fontSize: ui.small }}>
             {room.paused === "budget"
-              ? "Agent 互相唤醒次数已达上限。发消息或点击「恢复」继续讨论。"
+              ? "Agent 互相唤醒的剩余额度不足。发消息或点击「恢复」继续讨论。"
               : "房间已暂停。消息仍会保存，恢复后才会唤醒成员。"}
           </Text>
         </View>
@@ -116,14 +116,33 @@ export function RoomsScreen({ theme, host, layout, navigation, params }: PluginS
   };
   const act: Act = useCallback(
     async (input) => {
-      setError(null);
+      if (input.type !== "seen") setError(null);
       try {
         const result = await call(input);
         if (input.type === "create" && result.roomId) open(result.roomId);
         if (input.type === "remove") open(null);
+        if (result.receipt) {
+          const { delivery, warnings = [], seq } = result.receipt;
+          const failed = delivery.filter((d) => d.status === "failed").map((d) => "@" + d.handle);
+          const pending = delivery.some((d) => d.status === "pending");
+          if (warnings.includes("unconfirmed"))
+            setError(`消息 #${seq} 已保存，部分投递结果未能保存。请勿重复发送。`);
+          else if (warnings.includes("budget")) setError("本次重试未执行，唤醒额度不足。请先恢复房间。");
+          else if (failed.length)
+            setError(`消息 #${seq} 已保存，${failed.join("、")} 投递失败，可在原消息处重试。`);
+          else if (pending) setError(`消息 #${seq} 已保存，部分投递尚未确认，请勿重复发送。`);
+          else if (warnings.includes("author_left")) setError(`消息 #${seq} 已保存，原作者已离开，未向其投递。`);
+        }
         return true;
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : String(failure));
+        const reason = failure instanceof Error ? failure.message : String(failure);
+        setError(
+          reason.includes(SAVE_ERROR)
+            ? input.type === "post"
+              ? "保存失败，消息未发出。草稿已保留，请检查数据目录后重试。"
+              : "保存失败，未更改房间。请检查数据目录后重试。"
+            : reason,
+        );
         return false;
       }
     },
@@ -131,13 +150,12 @@ export function RoomsScreen({ theme, host, layout, navigation, params }: PluginS
   );
 
   useEffect(() => {
-    open(params.room ?? null);
-  }, [params.room, open]);
-  const roomId = room?.id;
-  const mentions = room?.mentions ?? 0;
-  useEffect(() => {
-    if (roomId && mentions > 0) void act({ type: "seen", roomId });
-  }, [roomId, mentions, act]);
+    const seq = Number(params.seq);
+    open(params.room ?? null, Number.isSafeInteger(seq) && seq > 0 ? seq : undefined);
+  }, [params.room, params.seq, open]);
+  const engage = () => {
+    if (room && picked !== room.id) setPicked(room.id);
+  };
 
   return (
     <Surface.Provider value={ui}>
@@ -165,7 +183,7 @@ export function RoomsScreen({ theme, host, layout, navigation, params }: PluginS
             />
           )}
           {room ? (
-            <View key={room.id} style={flex}>
+            <View key={room.id} style={flex} onPointerDown={engage} onTouchStart={engage}>
               <Header
                 room={room}
                 act={act}
@@ -178,6 +196,8 @@ export function RoomsScreen({ theme, host, layout, navigation, params }: PluginS
                 order={order}
                 changeOrder={setOrder}
                 destination={destination}
+                act={act}
+                active={picked === room.id && !dialog}
                 reply={(message) => composer.current?.reply(message)}
                 more={(message) => show({ message })}
                 select={(member) => show({ member })}

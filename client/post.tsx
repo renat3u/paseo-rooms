@@ -1,6 +1,8 @@
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { memo, useState } from "react";
 import { Platform, Pressable, Text, View, type TextStyle } from "react-native";
+import { HUMAN, scanMentions } from "../shared/mentions";
+import { longPost } from "./visibility";
 import type { RoomMember, RoomMessage, RoomView } from "../shared/rooms";
 import { author, dayKey, excerpt, type Row, sender } from "./discussions";
 import { Action, Badge, flex, row, useSurface } from "./ui";
@@ -9,13 +11,17 @@ import { Action, Badge, flex, row, useSurface } from "./ui";
 // highlight individual mentions with the same type scale as the chat.
 const RichText = memo(function RichText({ text }: { text: string }) {
   const ui = useSurface();
+  const spans = scanMentions(text).filter((m) => m.handle);
   const simple = text.replace(/`[^`\n]+`/g, "");
   if (/[\n\r`*~\\[\]<>]|(?:^|\s)_[^\s]|https?:\/\/|^(?:#|>|- |\d+\. )/.test(simple)) {
-    const markdown = text
-      .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g)
-      .map((s, i) => (i % 2 ? s : s.replace(/@human(?![a-z0-9-])/gi, "**$&**")))
-      .join("");
-    return <Markdown>{markdown}</Markdown>;
+    let markdown = "";
+    let start = 0;
+    for (const token of spans) {
+      if (token.handle !== HUMAN) continue;
+      markdown += text.slice(start, token.start) + "**" + text.slice(token.start, token.end) + "**";
+      start = token.end;
+    }
+    return <Markdown>{markdown + text.slice(start)}</Markdown>;
   }
   const code: TextStyle = {
     color: ui.ink,
@@ -26,40 +32,42 @@ const RichText = memo(function RichText({ text }: { text: string }) {
     paddingHorizontal: 4,
     paddingVertical: 1,
   };
+  const plain = (part: string, index: number) =>
+    part.split(/(`[^`\n]*`)/g).map((s, i) =>
+      i % 2 ? (
+        <Text key={`${index}-${i}`} style={code}>
+          {s.slice(1, -1)}
+        </Text>
+      ) : (
+        s
+      ),
+    );
   return (
     <Text
       selectable
       style={{ color: ui.ink, fontSize: ui.compact ? ui.base : ui.base + 1, lineHeight: ui.base + 9 }}
     >
-      {text.split(/(`[^`\n]*`|@[a-z0-9][a-z0-9-]*)/gi).map((part, i) => {
-        if (!(i % 2)) return part;
-        if (part[0] === "`")
-          return (
-            <Text key={i} style={code}>
-              {part.slice(1, -1)}
-            </Text>
-          );
-        return (
-          <Text
-            key={i}
-            style={{
-              fontWeight: "600",
-              backgroundColor: part.toLowerCase() === "@human" ? "rgba(236,162,41,0.22)" : undefined,
-            }}
-          >
-            {part}
-          </Text>
-        );
-      })}
+      {spans.map(({ start, end, handle }, index) => [
+        ...plain(text.slice(spans[index - 1]?.end ?? 0, start), index),
+        <Text
+          key={start}
+          style={{
+            fontWeight: "600",
+            backgroundColor: handle === HUMAN ? "rgba(236,162,41,0.22)" : undefined,
+          }}
+        >
+          {text.slice(start, end)}
+        </Text>,
+      ])}
+      {plain(text.slice(spans.at(-1)?.end ?? 0), spans.length)}
     </Text>
   );
 });
 
-function Body({ message, beforeResize }: { message: RoomMessage; beforeResize(): void }) {
+function Body({ message, expanded, toggle }: { message: RoomMessage; expanded: boolean; toggle(): void }) {
   const ui = useSurface();
-  const [expanded, setExpanded] = useState(false);
   const { text } = message;
-  const long = text.length > 1400 || text.split("\n", 29).length > 28;
+  const long = longPost(text);
   const preview = long && !expanded ? text.slice(0, 520).split("\n", 10).join("\n").trimEnd() + "…" : text;
   return (
     <View style={{ marginTop: 4 }}>
@@ -70,10 +78,7 @@ function Body({ message, beforeResize }: { message: RoomMessage; beforeResize():
           tone="quiet"
           text
           label={expanded ? "收起正文" : `展开全文（${text.length} 字符）`}
-          onPress={() => {
-            beforeResize();
-            setExpanded(!expanded);
-          }}
+          onPress={toggle}
           style={{ alignSelf: "flex-start", paddingHorizontal: 0 }}
         />
       )}
@@ -93,12 +98,14 @@ type Props = {
   collapsed: boolean;
   highlighted: boolean;
   onToggle(): void;
-  beforeResize(): void;
+  expanded: boolean;
+  onExpand(): void;
+  retry(): void;
   onJump(seq: number): void;
   onReply(): void;
   onMore(): void;
   onMember(m: RoomMember): void;
-  onPosition(y: number): void;
+  onPosition(y: number, height: number): void;
 };
 
 export function Post({
@@ -107,7 +114,9 @@ export function Post({
   collapsed,
   highlighted,
   onToggle,
-  beforeResize,
+  expanded,
+  onExpand,
+  retry,
   onJump,
   onReply,
   onMore,
@@ -135,23 +144,37 @@ export function Post({
     left: 13,
     borderLeftWidth: 1,
   };
+  const failed = message.failed?.length ? (
+    <Action
+      label={`重试消息 #${seq} 的失败投递`}
+      tone="danger"
+      onPress={retry}
+      disabled={room.paused !== "no"}
+      style={{ alignSelf: "flex-start", paddingHorizontal: 0 }}
+    >
+      <Text style={{ ...detail, color: ui.danger, flexShrink: 1 }}>
+        {message.failed.map((h) => "@" + h).join("、")} 投递失败 · {room.paused === "no" ? "重试" : "恢复后可重试"}
+      </Text>
+    </Action>
+  ) : null;
   if (kind === "system") {
     return (
       <View
         style={{ ...row, gap: 8, paddingVertical: 8, paddingHorizontal: 3 }}
-        onLayout={(e) => onPosition(e.nativeEvent.layout.y)}
+        onLayout={(e) => onPosition(e.nativeEvent.layout.y, e.nativeEvent.layout.height)}
       >
         <Icon name="Info" color={ui.muted} size={14} />
         <Text selectable style={{ ...detail, ...flex, lineHeight: ui.base + 5 }}>
           {message.text}
         </Text>
+        {failed}
         <Text style={detail}>{stamp(message.at)}</Text>
       </View>
     );
   }
   return (
     <View
-      onLayout={(e) => onPosition(e.nativeEvent.layout.y)}
+      onLayout={(e) => onPosition(e.nativeEvent.layout.y, e.nativeEvent.layout.height)}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       style={{
@@ -251,7 +274,8 @@ export function Post({
             )}
           </Pressable>
         )}
-        <Body message={message} beforeResize={beforeResize} />
+        <Body message={message} expanded={expanded} toggle={onExpand} />
+        {failed}
         {replies > 0 && (
           <Action
             label={`${collapsed ? "展开" : "收起"} ${replies} 条回复`}

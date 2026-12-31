@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { Text, View } from "react-native";
+import { audience, completion } from "../shared/mentions";
 import { MESSAGE_MAX, type RoomMessage, type RoomView } from "../shared/rooms";
 import { author, excerpt, mentionOptions } from "./discussions";
 import { type Act, Action, flex, row, useSurface } from "./ui";
@@ -34,7 +35,29 @@ export const Composer = forwardRef<ComposeActions, { room: RoomView; act: Act }>
   const [choice, setChoice] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
-  const part = /(?:^|\s)@([a-z0-9-]*)$/i.exec(draft)?.[1].toLowerCase();
+  const [quiet, setQuiet] = useState(false);
+  const request = useRef<{ signature: string; id: string } | null>(null);
+  const inFlight = useRef(false);
+  const part = quiet ? undefined : completion(draft);
+  const { targets, unknown, departed } = audience(room.members, null, draft, {
+    parent: reply ?? undefined,
+    quiet,
+  });
+  const expired = !!reply && !room.messages.some((m) => m.seq === reply.seq);
+  const problem = expired
+    ? "原消息已过期，请重新选择或取消回复"
+    : unknown.length
+      ? `请确认提及 ${unknown.map((m) => "@" + m).join("、")}`
+      : null;
+  const names =
+    targets.length === room.members.length && targets.length > 1
+      ? `全部 ${targets.length} 位成员`
+      : targets.map((m) => "@" + m.handle).join("、");
+  const destination = !names
+    ? departed && !quiet
+      ? "原作者已离开，不唤醒成员"
+      : "不唤醒成员"
+    : `${room.paused === "manual" ? "恢复后唤醒" : "将唤醒"} ${names}`;
   const options = dismissed || part === undefined ? [] : mentionOptions(room, part);
   const selected = Math.min(choice ?? options.length - 1, options.length - 1);
   const update = (value: string) => {
@@ -43,13 +66,17 @@ export const Composer = forwardRef<ComposeActions, { room: RoomView; act: Act }>
     setDismissed(false);
   };
   const mention = (handle: string) => {
+    if (inFlight.current) return;
+    setQuiet(false);
     const prefix = draft && !/\s$/.test(draft) ? `${draft} ` : draft;
     update(`${prefix}@${handle}${handle ? " " : ""}`);
     field.current?.focus();
   };
   useImperativeHandle(ref, () => ({
     reply(message) {
+      if (inFlight.current) return;
       setReply(message);
+      setQuiet(false);
       setDismissed(true);
       field.current?.focus();
     },
@@ -65,14 +92,33 @@ export const Composer = forwardRef<ComposeActions, { room: RoomView; act: Act }>
     field.current?.focus();
   };
   const send = async () => {
-    if (sending || !draft.trim() || draft.length > MESSAGE_MAX) return;
-    setSending(true);
-    const ok = await act({ type: "post", roomId: room.id, text: draft, replyTo: reply?.seq });
-    if (ok) {
-      update("");
-      setReply(null);
+    if (inFlight.current || problem || !draft.trim() || draft.length > MESSAGE_MAX) return;
+    const signature = JSON.stringify([room.id, draft.trim(), reply?.seq, quiet]);
+    if (request.current?.signature !== signature) {
+      request.current = { signature, id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
     }
-    setSending(false);
+    inFlight.current = true;
+    setSending(true);
+    try {
+      const ok = await act({
+        type: "post",
+        roomId: room.id,
+        text: draft,
+        replyTo: reply?.seq,
+        quiet,
+        recipients: targets.map((m) => m.agentId),
+        requestId: request.current.id,
+      });
+      if (ok) {
+        request.current = null;
+        update("");
+        setReply(null);
+        setQuiet(false);
+      }
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
   };
   const submit = () => {
     if (selected >= 0) complete(options[selected].handle);
@@ -80,6 +126,7 @@ export const Composer = forwardRef<ComposeActions, { room: RoomView; act: Act }>
   };
   const keyPress: ComponentProps<typeof TextInput>["onKeyPress"] = (event) => {
     const key = event.nativeEvent.key;
+    if (sending) return;
     if (key === "Escape") {
       if (selected >= 0) setDismissed(true);
       else if (reply) setReply(null);
@@ -204,11 +251,31 @@ export const Composer = forwardRef<ComposeActions, { room: RoomView; act: Act }>
             icon="ArrowUp"
             label="发送"
             tone="primary"
-            disabled={sending || !draft.trim() || draft.length > MESSAGE_MAX}
+            disabled={sending || !draft.trim() || draft.length > MESSAGE_MAX || (!!problem && selected < 0)}
             style={{ minWidth: 33, minHeight: 33, borderRadius: 9 }}
-            onPress={() => void send()}
+            onPress={submit}
           />
         </View>
+        {(reply || draft.trim().length > 0) && (
+          <View style={{ ...row, gap: 8, paddingBottom: 6 }}>
+            <Text style={{ ...small, ...flex, color: problem && selected < 0 ? ui.danger : ui.muted }}>
+              {problem ?? destination}
+            </Text>
+            <Action
+              label="仅发送，不唤醒"
+              icon={quiet ? "SquareCheck" : "Square"}
+              tone="quiet"
+              text
+              active={quiet}
+              disabled={sending || expired}
+              onPress={() => {
+                setQuiet(!quiet);
+                setDismissed(true);
+              }}
+              style={{ paddingHorizontal: 4, minHeight: 28 }}
+            />
+          </View>
+        )}
       </View>
     </View>
   );
